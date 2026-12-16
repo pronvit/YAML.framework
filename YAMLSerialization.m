@@ -227,21 +227,53 @@ __YAMLSerializationEmitterOutputWriteHandler (void *data, unsigned char *buffer,
     return ([((NSOutputStream *) data) write: buffer maxLength: size] > 0);
 }
 
+static NSArray *
+__YAMLSerializationKeys(NSDictionary *dictionary, YAMLMappingKeyOrder keyOrder) {
+    if (!keyOrder)
+        return [dictionary allKeys];
+
+    NSArray *requested = keyOrder(dictionary);
+    if (!requested)
+        return [dictionary allKeys];
+
+    NSMutableArray *keys = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id key in requested) {
+        if ([dictionary objectForKey:key] && ![seen containsObject:key]) {
+            [keys addObject:key];
+            [seen addObject:key];
+        }
+    }
+
+    NSMutableArray *rest = [NSMutableArray array];
+    for (id key in dictionary) {
+        if (![seen containsObject:key])
+            [rest addObject:key];
+    }
+    [rest sortUsingComparator:^NSComparisonResult(id a, id b) {
+        if (![a isKindOfClass:[NSString class]] || ![b isKindOfClass:[NSString class]])
+            return NSOrderedSame;
+        return [a compare:b options:NSCaseInsensitiveSearch];
+    }];
+    [keys addObjectsFromArray:rest];
+    return keys;
+}
+
 static int
-__YAMLSerializationAddObject (yaml_document_t *document, id value) {
+__YAMLSerializationAddObject (yaml_document_t *document, id value, YAMLMappingKeyOrder keyOrder) {
     int result = 0;
     if ([value isKindOfClass: [NSDictionary class]] ) {
         result = yaml_document_add_mapping(document, NULL, YAML_BLOCK_MAPPING_STYLE);
-        for (id key in [value allKeys]) {
-            int keyIndex = __YAMLSerializationAddObject(document, key);
-            int valueIndex = __YAMLSerializationAddObject(document, [value objectForKey: key]);
+        for (id key in __YAMLSerializationKeys(value, keyOrder)) {
+            int keyIndex = __YAMLSerializationAddObject(document, key, keyOrder);
+            int valueIndex = __YAMLSerializationAddObject(document, [value objectForKey: key], keyOrder);
             yaml_document_append_mapping_pair(document, result, keyIndex, valueIndex);
         }
     }
     else if ([value isKindOfClass: [NSArray class]]) {
         result = yaml_document_add_sequence(document, NULL, YAML_BLOCK_SEQUENCE_STYLE);
         for (id element in value) {
-            int elementIndex = __YAMLSerializationAddObject(document, element);
+            int elementIndex = __YAMLSerializationAddObject(document, element, keyOrder);
             yaml_document_append_sequence_item(document, result, elementIndex);
         }
     }
@@ -257,12 +289,12 @@ __YAMLSerializationAddObject (yaml_document_t *document, id value) {
     return (int) result;
 }
 
-+ (BOOL) __YAMLSerializationAddRootObjectAndEmit: (id) object emitter: (yaml_emitter_t *) emitter {
++ (BOOL) __YAMLSerializationAddRootObjectAndEmit: (id) object keyOrder: (YAMLMappingKeyOrder) keyOrder emitter: (yaml_emitter_t *) emitter {
     BOOL result = YES;
     yaml_document_t document;
     memset(&document, 0, sizeof(yaml_document_t));
     if (yaml_document_initialize(&document, NULL, NULL, NULL, 0, 0)) {
-        __YAMLSerializationAddObject(&document, object);
+        __YAMLSerializationAddObject(&document, object, keyOrder);
 
         // TODO: check result code.
         yaml_emitter_dump(emitter, &document);
@@ -277,6 +309,7 @@ __YAMLSerializationAddObject (yaml_document_t *document, id value) {
 + (BOOL) writeObject: (id) object
         toYAMLStream: (NSOutputStream *) stream
              options: (YAMLWriteOptions) opt
+            keyOrder: (YAMLMappingKeyOrder) keyOrder
                error: (NSError **) error
 {
     BOOL result = YES;
@@ -300,13 +333,13 @@ __YAMLSerializationAddObject (yaml_document_t *document, id value) {
         for (id child in object) {
 
             // TODO: Check result code.
-            [self __YAMLSerializationAddRootObjectAndEmit: child emitter: &emitter];
+            [self __YAMLSerializationAddRootObjectAndEmit: child keyOrder: keyOrder emitter: &emitter];
         }
     }
     else {
 
         // YAML is a single document.
-        [self __YAMLSerializationAddRootObjectAndEmit: object emitter: &emitter];
+        [self __YAMLSerializationAddRootObjectAndEmit: object keyOrder: keyOrder emitter: &emitter];
     }
 
     [stream close];
@@ -315,27 +348,46 @@ __YAMLSerializationAddObject (yaml_document_t *document, id value) {
     return result;
 }
 
-+ (NSData *) createYAMLDataWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
++ (BOOL) writeObject: (id) object
+        toYAMLStream: (NSOutputStream *) stream
+             options: (YAMLWriteOptions) opt
+               error: (NSError **) error
+{
+    return [self writeObject: object toYAMLStream: stream options: opt keyOrder: nil error: error];
+}
+
++ (NSData *) createYAMLDataWithObject: (id) object options: (YAMLWriteOptions) opt keyOrder: (YAMLMappingKeyOrder) keyOrder error: (NSError **) error {
     NSData *result = nil;
     NSOutputStream *stream = [[NSOutputStream alloc] initToMemory];
-    [self writeObject: object toYAMLStream: stream options: opt error: error];
+    [self writeObject: object toYAMLStream: stream options: opt keyOrder: keyOrder error: error];
     result = [[stream propertyForKey: NSStreamDataWrittenToMemoryStreamKey] retain];
     [stream release];
     return result;
+}
+
++ (NSData *) createYAMLDataWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
+    return [self createYAMLDataWithObject: object options: opt keyOrder: nil error: error];
 }
 
 + (NSData *) YAMLDataWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
     return [[self createYAMLDataWithObject: object options: opt error: error] autorelease];
 }
 
-+ (NSString *) createYAMLStringWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
-    return [[NSString alloc] initWithData: [self YAMLDataWithObject: object options: opt error: error]
++ (NSString *) createYAMLStringWithObject: (id) object options: (YAMLWriteOptions) opt keyOrder: (YAMLMappingKeyOrder) keyOrder error: (NSError **) error {
+    return [[NSString alloc] initWithData: [self createYAMLDataWithObject: object options: opt keyOrder: keyOrder error: error]
                                  encoding: NSUTF8StringEncoding];
+}
 
++ (NSString *) createYAMLStringWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
+    return [self createYAMLStringWithObject: object options: opt keyOrder: nil error: error];
+}
+
++ (NSString *) YAMLStringWithObject: (id) object options: (YAMLWriteOptions) opt keyOrder: (YAMLMappingKeyOrder) keyOrder error: (NSError **) error {
+    return [[self createYAMLStringWithObject: object options: opt keyOrder: keyOrder error: error] autorelease];
 }
 
 + (NSString *) YAMLStringWithObject: (id) object options: (YAMLWriteOptions) opt error: (NSError **) error {
-    return [[self createYAMLStringWithObject: object options: opt error: error] autorelease];
+    return [self YAMLStringWithObject: object options: opt keyOrder: nil error: error];
 }
 
 #pragma mark Deprecated

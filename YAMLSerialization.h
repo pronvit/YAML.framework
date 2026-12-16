@@ -34,6 +34,11 @@ typedef enum {
 
 extern NSString *const YAMLErrorDomain;
 
+/// Returns the keys of `mapping` in the order they should be written.
+/// Keys omitted from the array are appended in alphabetical order.
+/// Return nil to keep the dictionary's existing order.
+typedef NSArray * _Nullable (^YAMLMappingKeyOrder)(NSDictionary *mapping);
+
 @interface YAMLSerialization : NSObject
 
 #pragma mark YAML reading
@@ -94,6 +99,13 @@ extern NSString *const YAMLErrorDomain;
 // Returns autoreleased object.
 + (NSString *) YAMLStringWithObject: (id) object
                             options: (YAMLWriteOptions) opt
+                              error: (NSError **) error;
+
+// Same as YAMLStringWithObject:options:error:, writing mapping keys in the order
+// returned by `keyOrder`. Pass nil for the dictionary's existing order.
++ (NSString *) YAMLStringWithObject: (id) object
+                            options: (YAMLWriteOptions) opt
+                           keyOrder: (YAMLMappingKeyOrder) keyOrder
                               error: (NSError **) error;
 
 #pragma mark Deprecated
